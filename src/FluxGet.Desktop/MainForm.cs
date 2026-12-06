@@ -42,8 +42,10 @@ internal sealed partial class MainForm : Form
         _pendingArgument = argument;
         Text = "FluxGet";
         Icon = LoadIcon();
-        MinimumSize = new Size(900, 600);
-        Size = new Size(1280, 820);
+        var scale = DeviceDpi / 96f;
+        var area = Screen.FromPoint(Cursor.Position).WorkingArea;
+        MinimumSize = new Size(Math.Min((int)(900 * scale), area.Width * 9 / 10), Math.Min((int)(600 * scale), area.Height * 9 / 10));
+        Size = new Size(Math.Min((int)(1280 * scale), area.Width * 9 / 10), Math.Min((int)(820 * scale), area.Height * 9 / 10));
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Color.FromArgb(12, 13, 15);
         Controls.Add(_web);
@@ -183,6 +185,18 @@ internal sealed partial class MainForm : Form
                     _web.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "folder", path }));
                 }
                 break;
+            case "pickMedia":
+                using (var dialog = new OpenFileDialog
+                {
+                    Title = "Choose videos or audio to make subtitles for",
+                    Multiselect = true,
+                    Filter = "Video and audio|*.mp4;*.m4v;*.mkv;*.webm;*.mov;*.avi;*.wmv;*.flv;*.ts;*.m2ts;*.mpg;*.mpeg;*.3gp;*.ogv;*.mp3;*.m4a;*.aac;*.opus;*.ogg;*.flac;*.wav;*.wma;*.mka|All files|*.*"
+                })
+                {
+                    var picked = dialog.ShowDialog(this) == DialogResult.OK ? dialog.FileNames : [];
+                    PostToUi(new { type = "pickedMedia", paths = picked });
+                }
+                break;
             case "openExtensionFolder":
                 if (ExtensionFolder() is { } folder) Process.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { folder } });
                 break;
@@ -200,6 +214,7 @@ internal sealed partial class MainForm : Form
                 break;
             case "uiReady":
                 HideSplash();
+                Player.VlcRuntime.Warm();
                 if (Program.UpdatedTo is { } updated) PostToUi(new { type = "toast", text = $"FluxGet was updated to {updated}", tone = "ok" });
                 Program.UpdatedTo = null;
                 break;

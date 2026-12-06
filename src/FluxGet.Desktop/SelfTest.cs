@@ -31,14 +31,13 @@ internal sealed partial class MainForm
         var initClock = Stopwatch.StartNew();
         var p = Playback;
         metrics["playerInitMs"] = initClock.ElapsedMilliseconds;
-        var mp = p.Engine;
         void Open(params string[] files)
         {
             var block = Stopwatch.StartNew();
             p.Open(files.Select(f => new QueueItem(f, Path.GetFileNameWithoutExtension(f), null, false)));
             metrics[$"uiBlockedOpenMs_{Path.GetFileName(files[0])}"] = block.ElapsedMilliseconds;
         }
-        async Task<bool> Playing() => await Until(() => mp.State == VLCState.Playing && mp.Time > 200, 15000);
+        async Task<bool> Playing() => await Until(() => p.Engine.State == VLCState.Playing && p.Engine.Time > 200, 15000);
         void Cmd(object o) => p.Handle(JsonDocument.Parse(JsonSerializer.Serialize(o)).RootElement);
 
         var only = Environment.GetEnvironmentVariable("FLUXGET_SELFTEST_ONLY");
@@ -72,10 +71,13 @@ internal sealed partial class MainForm
                 }
             }
             else if (only == "hevc") await HevcChecksAsync();
+            else if (only == "large") await LargeChecksAsync();
+            else if (only == "subs") await SubtitleFileChecksAsync();
             else
             {
                 if (only != "stream") await CoreChecksAsync();
                 if (only != "stream") await HevcChecksAsync();
+                if (only != "stream") await SubtitleFileChecksAsync();
                 await StreamChecksAsync();
             }
             p.Close();
@@ -90,6 +92,70 @@ internal sealed partial class MainForm
         await File.WriteAllTextAsync(Path.Combine(outDir, "results.json"), JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
         _exiting = true;
         Close();
+
+        async Task SubtitleFileChecksAsync()
+        {
+            var transcriber = _server.Services.GetRequiredService<Engine.Media.Transcriber>();
+            var source = S("speech-3min.wav");
+            foreach (var old in Directory.EnumerateFiles(samples, "speech-3min*.srt")) File.Delete(old);
+            var task = transcriber.Start(source, "base", "en", false, Engine.Media.CaptionSpeed.Fast);
+            await Until(() => task.Status is "done" or "failed" or "cancelled", 600_000);
+            var text = task.OutputPath is { } srt && File.Exists(srt) ? File.ReadAllText(srt).ToLowerInvariant() : "";
+            var foxes = text.Split("quick brown fox").Length - 1;
+            metrics["srtSeconds_3min_fast"] = Math.Round(task.ElapsedMs / 1000.0, 1);
+            Add("Subtitle file made for a 3-minute recording (Fastest)", task.Status == "done" && foxes >= 10,
+                $"{task.Status} {task.Error} in {task.ElapsedMs / 1000.0:0.0} s, {task.Segments} lines, sentence found {foxes} of 12 times, file {Path.GetFileName(task.OutputPath ?? "")}");
+            PostToUi(new { type = "navigate", page = "media" });
+            await Task.Delay(1500);
+            await _web.CoreWebView2.ExecuteScriptAsync("[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Make subtitles')?.click()");
+            await Task.Delay(1500);
+            Shot(this, Path.Combine(outDir, "subs-dialog.png"));
+            var dialogText = JsonDocument.Parse(await _web.CoreWebView2.ExecuteScriptAsync("document.querySelector('[role=dialog]')?.innerText ?? ''")).RootElement.GetString() ?? "";
+            Add("Make subtitles dialog opens from the Media page and lists the finished file", dialogText.Contains("speech-3min.wav", StringComparison.Ordinal), dialogText.Length > 160 ? dialogText[..160].Replace('\n', ' ') : dialogText);
+            await _web.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
+            await Task.Delay(500);
+            PostToUi(new { type = "navigate", page = "player" });
+            await Task.Delay(1000);
+        }
+
+        async Task LargeChecksAsync()
+        {
+            var big = S("big-hevc.mkv");
+            Open(S("bbb.mp3"));
+            await Playing();
+            if (p.Engine.Mute) Cmd(new { cmd = "mute" });
+            Cmd(new { cmd = "volume", value = 100 });
+            await Task.Delay(500);
+            foreach (var (label, before) in new[] { ("from idle", (string?)null), ("while another video plays", S("bbb-720p-long.mp4")), ("while music plays", S("bbb.flac")), ("while mp3 plays", S("bbb.mp3")), ("while the 4K test plays", S("test-2160p30.mp4")) })
+            {
+                if (before is not null) { Open(before); await Playing(); await Task.Delay(1500); } else { p.Close(); await Task.Delay(800); }
+                long firstState = -1;
+                var clock = Stopwatch.StartNew();
+                void Sink(string json) { if (firstState < 0 && json.Contains("big-hevc", StringComparison.Ordinal)) firstState = clock.ElapsedMilliseconds; }
+                p.AddSink(Sink);
+                Open(big);
+                await Task.Delay(500);
+                var shot = Path.Combine(outDir, $"large-{label.Replace(' ', '-')}-500ms.png");
+                Shot(this, shot);
+                var playing = await Playing();
+                p.RemoveSink(Sink);
+                await Task.Delay(1500);
+                Add($"Sound is on after switching ({label})", !p.Engine.Mute && p.Engine.Volume > 0, $"volume {p.Engine.Volume}, mute {p.Engine.Mute}");
+                metrics[$"largeFirstStateMs_{label}"] = firstState;
+                metrics[$"largePlayingMs_{label}"] = clock.ElapsedMilliseconds;
+                Add($"Large 3.9 GB file shows feedback at once ({label})", firstState is >= 0 and < 400, $"first screen update after {firstState} ms, playing after {clock.ElapsedMilliseconds} ms (ok {playing}), stopping the previous took {p.LastStopMs} ms");
+            }
+            p.SeekTo(3_600_000);
+            await Until(() => p.Engine.Time > 3_600_000, 15_000);
+            await Task.Delay(1500);
+            p.Stop();
+            await Task.Delay(1000);
+            var resume = Stopwatch.StartNew();
+            Open(big);
+            var resumed = await Until(() => p.Engine.State == VLCState.Playing && p.Engine.Time > 3_590_000, 30_000);
+            metrics["largeResumeMs"] = resume.ElapsedMilliseconds;
+            Add("Large file resumes an hour in quickly", resumed && resume.ElapsedMilliseconds < 5000, $"{resume.ElapsedMilliseconds} ms to playing at {p.Engine.Time / 1000} s");
+        }
 
         async Task HevcChecksAsync()
         {
@@ -147,7 +213,7 @@ internal sealed partial class MainForm
                     type = kind, x = center[0].GetDouble(), y = center[1].GetDouble(),
                     data = new { items = Array.Empty<object>(), files = new[] { dropFile }, dragOperationsMask = 1 }
                 }));
-            Add("Dropping a media file onto the window plays it", await Until(() => p.Current?.Source == dropFile && mp.State == VLCState.Playing, 10_000), $"now {p.Current?.Source}");
+            Add("Dropping a media file onto the window plays it", await Until(() => p.Current?.Source == dropFile && p.Engine.State == VLCState.Playing, 10_000), $"now {p.Current?.Source}");
             p.Close();
             await Task.Delay(800);
             Open(S("speech-test.mp4"));
@@ -165,51 +231,51 @@ internal sealed partial class MainForm
             Shot(this, Path.Combine(outDir, "12b-subtitle-menu.png"));
             await _web.CoreWebView2.ExecuteScriptAsync("document.querySelector('[aria-label^=\"Subtitles\"]').click()");
             p.SeekTo(9000);
-            var afterSeek = await Until(() => p.CaptionText is { Length: > 0 } && mp.Time > 9000, 30_000);
-            Add("Live subtitles follow a seek", afterSeek, $"\"{p.CaptionText}\" at {mp.Time} ms");
+            var afterSeek = await Until(() => p.CaptionText is { Length: > 0 } && p.Engine.Time > 9000, 30_000);
+            Add("Live subtitles follow a seek", afterSeek, $"\"{p.CaptionText}\" at {p.Engine.Time} ms");
             Cmd(new { cmd = "liveCaptions", on = false });
             Add("Live subtitles turn off", await Until(() => p.Captions is null && p.CaptionText is null, 3000));
 
             var url = Environment.GetEnvironmentVariable("FLUXGET_SELFTEST_STREAM") ?? "https://www.youtube.com/watch?v=aqz-KE-bpKQ";
             var stalls = 0;
             var playingSeen = false;
-            mp.Buffering += (_, e) => { if (playingSeen && e.Cache < 100) stalls++; };
+            p.Engine.Buffering += (_, e) => { if (playingSeen && e.Cache < 100) stalls++; };
             sw.Restart();
             Cmd(new { cmd = "openUrl", url });
-            var streaming = await Until(() => mp.State == VLCState.Playing && mp.Time > 500, 60_000);
+            var streaming = await Until(() => p.Engine.State == VLCState.Playing && p.Engine.Time > 500, 60_000);
             playingSeen = streaming;
             metrics["streamStartMs"] = sw.ElapsedMilliseconds;
             metrics["streamResolveMs"] = p.LastResolveMs;
-            Add("YouTube link streams without downloading", streaming && mp.VideoTrackCount > 0,
-                $"{sw.ElapsedMilliseconds} ms to playing, length {mp.Length / 1000} s, title \"{p.Current?.Title}\", audio tracks {mp.AudioTrackCount}");
+            Add("YouTube link streams without downloading", streaming && p.Engine.VideoTrackCount > 0,
+                $"{sw.ElapsedMilliseconds} ms to playing, length {p.Engine.Length / 1000} s, title \"{p.Current?.Title}\", audio tracks {p.Engine.AudioTrackCount}");
             await Task.Delay(3000);
             Shot(this, Path.Combine(outDir, "13-stream.png"));
             Add("Streamed video renders", NotBlack(Path.Combine(outDir, "13-stream.png"), p.View.Bounds));
-            Add("Streamed video has sound", mp.AudioTrackCount > 0 && mp.AudioTrack >= 0, $"audio tracks {mp.AudioTrackCount}");
+            Add("Streamed video has sound", p.Engine.AudioTrackCount > 0 && p.Engine.AudioTrack >= 0, $"audio tracks {p.Engine.AudioTrackCount}");
 
             sw.Restart();
             p.SeekTo(400_000);
-            var sought = await Until(() => mp.State == VLCState.Playing && mp.Time > 400_500, 20_000);
+            var sought = await Until(() => p.Engine.State == VLCState.Playing && p.Engine.Time > 400_500, 20_000);
             metrics["streamSeekMs"] = sw.ElapsedMilliseconds;
-            Add("Seeking far into a stream", sought, $"{sw.ElapsedMilliseconds} ms to resume at {mp.Time / 1000} s");
-            var t0 = mp.Time;
+            Add("Seeking far into a stream", sought, $"{sw.ElapsedMilliseconds} ms to resume at {p.Engine.Time / 1000} s");
+            var t0 = p.Engine.Time;
             stalls = 0;
             await Task.Delay(15_000);
-            var advanced = mp.Time - t0;
+            var advanced = p.Engine.Time - t0;
             uint aw = 0, ah = 0;
-            mp.Size(0, ref aw, ref ah);
+            p.Engine.Size(0, ref aw, ref ah);
             metrics["streamStalls15s"] = stalls;
             metrics["streamAutoHeightAfter20s"] = ah;
             Add("Stream plays 15 s at full quality without rebuffering", stalls == 0 && advanced > 13_500 && ah >= 720, $"stalls {stalls}, advanced {advanced} ms, quality {aw}x{ah}");
 
-            var before = mp.Time;
+            var before = p.Engine.Time;
             Cmd(new { cmd = "quality", value = 720 });
-            var switched = await Until(() => mp.State == VLCState.Playing && Math.Abs(mp.Time - before) < 20_000 && mp.Time > 1000, 40_000);
+            var switched = await Until(() => p.Engine.State == VLCState.Playing && Math.Abs(p.Engine.Time - before) < 20_000 && p.Engine.Time > 1000, 40_000);
             uint w = 0, h = 0;
-            mp.Size(0, ref w, ref h);
+            p.Engine.Size(0, ref w, ref h);
             await Task.Delay(6000);
-            mp.Size(0, ref w, ref h);
-            Add("Choosing 720p keeps the position and plays 720p", switched && h == 720, $"now {w}x{h} at {mp.Time / 1000} s (was {before / 1000} s)");
+            p.Engine.Size(0, ref w, ref h);
+            Add("Choosing 720p keeps the position and plays 720p", switched && h == 720, $"now {w}x{h} at {p.Engine.Time / 1000} s (was {before / 1000} s)");
         }
 
         async Task CoreChecksAsync()
@@ -223,56 +289,58 @@ internal sealed partial class MainForm
             Add("Embedded video renders", NotBlack(Path.Combine(outDir, "01-player-embedded.png"), p.View.Bounds));
 
             p.SeekTo(300_000);
-            var seeked = await Until(() => p.LastSeekMs >= 0 && Math.Abs(mp.Time - 300_000) < 3000, 8000);
-            Add("Timeline seek to 5:00", seeked, $"latency {p.LastSeekMs} ms, now {mp.Time} ms");
+            var seeked = await Until(() => p.LastSeekMs >= 0 && Math.Abs(p.Engine.Time - 300_000) < 3000, 8000);
+            Add("Timeline seek to 5:00", seeked, $"latency {p.LastSeekMs} ms, now {p.Engine.Time} ms");
             metrics["seekMs_720p"] = p.LastSeekMs;
             p.SeekBy(-5000);
             await Task.Delay(800);
-            Add("Keyboard-style relative seek (−5 s)", Math.Abs(mp.Time - 295_000) < 3000, $"{mp.Time} ms");
+            Add("Keyboard-style relative seek (−5 s)", Math.Abs(p.Engine.Time - 295_000) < 3000, $"{p.Engine.Time} ms");
 
             foreach (var r in new[] { 0.25, 1.5, 2.0, 1.0 })
             {
                 Cmd(new { cmd = "rate", value = r });
                 await Task.Delay(300);
-                Add($"Speed {r}×", Math.Abs(mp.Rate - r) < 0.01, $"rate {mp.Rate}");
+                Add($"Speed {r}×", Math.Abs(p.Engine.Rate - r) < 0.01, $"rate {p.Engine.Rate}");
             }
             Cmd(new { cmd = "volume", value = 60 });
             Cmd(new { cmd = "mute" });
             await Task.Delay(300);
-            Add("Volume and mute", mp.Volume == 60 && mp.Mute, $"volume {mp.Volume}, mute {mp.Mute}");
+            Add("Volume and mute", p.Engine.Volume == 60 && p.Engine.Mute, $"volume {p.Engine.Volume}, mute {p.Engine.Mute}");
+            Cmd(new { cmd = "mute" });
+            Cmd(new { cmd = "volume", value = 100 });
             Cmd(new { cmd = "mute" });
             Cmd(new { cmd = "adjust", name = "brightness", value = 1.4 });
             Cmd(new { cmd = "aspect", value = "4:3" });
             Cmd(new { cmd = "zoom", value = 1.5 });
             await Task.Delay(600);
-            Add("Picture: brightness, aspect 4:3, zoom 150%", Math.Abs(mp.AdjustFloat(VideoAdjustOption.Brightness) - 1.4f) < 0.01 && mp.AspectRatio == "4:3" && Math.Abs(mp.Scale - 1.5f) < 0.01);
+            Add("Picture: brightness, aspect 4:3, zoom 150%", Math.Abs(p.Engine.AdjustFloat(VideoAdjustOption.Brightness) - 1.4f) < 0.01 && p.Engine.AspectRatio == "4:3" && Math.Abs(p.Engine.Scale - 1.5f) < 0.01);
             Shot(this, Path.Combine(outDir, "02-picture-adjusted.png"));
             Cmd(new { cmd = "adjust", name = "reset" });
             Cmd(new { cmd = "aspect", value = "" });
             Cmd(new { cmd = "zoom", value = 0 });
-            mp.SetPause(true);
+            p.Engine.SetPause(true);
             await Task.Delay(300);
-            var beforeFrame = mp.Time;
-            mp.NextFrame();
+            var beforeFrame = p.Engine.Time;
+            p.Engine.NextFrame();
             await Task.Delay(400);
-            Add("Frame step", mp.State == VLCState.Paused && mp.Time >= beforeFrame, $"{beforeFrame}→{mp.Time} ms");
-            mp.SetPause(false);
+            Add("Frame step", p.Engine.State == VLCState.Paused && p.Engine.Time >= beforeFrame, $"{beforeFrame}→{p.Engine.Time} ms");
+            p.Engine.SetPause(false);
 
-            var t0 = mp.Time;
+            var t0 = p.Engine.Time;
             SetPlayerMode(PlayerMode.Fullscreen);
             await Task.Delay(2500);
             var fsForm = Application.OpenForms.OfType<FullscreenForm>().FirstOrDefault();
-            Add("Fullscreen keeps playing without restart", fsForm is not null && p.View.Parent == fsForm && mp.Time > t0 && mp.State == VLCState.Playing, $"{t0}→{mp.Time} ms");
+            Add("Fullscreen keeps playing without restart", fsForm is not null && p.View.Parent == fsForm && p.Engine.Time > t0 && p.Engine.State == VLCState.Playing, $"{t0}→{p.Engine.Time} ms");
             if (fsForm is not null) ShotScreen(fsForm.Bounds, Path.Combine(outDir, "03-fullscreen.png"));
             SetPlayerMode(PlayerMode.Embedded);
             await Task.Delay(1200);
             Add("Back to embedded from fullscreen", p.View.Parent == this && p.View.Visible);
 
-            t0 = mp.Time;
+            t0 = p.Engine.Time;
             SetPlayerMode(PlayerMode.Mini);
             await Task.Delay(2500);
             var mini = Application.OpenForms.OfType<MiniForm>().FirstOrDefault();
-            Add("Mini player: always on top, keeps playing", mini is not null && mini.TopMost && p.View.Parent == mini && mp.Time > t0 && mp.State == VLCState.Playing, $"{t0}→{mp.Time} ms, size {mini?.Size}");
+            Add("Mini player: always on top, keeps playing", mini is not null && mini.TopMost && p.View.Parent == mini && p.Engine.Time > t0 && p.Engine.State == VLCState.Playing, $"{t0}→{p.Engine.Time} ms, size {mini?.Size}");
             if (mini is not null)
             {
                 mini.Activate();
@@ -290,33 +358,33 @@ internal sealed partial class MainForm
 
             Open(S("bbb-multitrack.mkv"));
             Add("MKV plays", await Playing());
-            await Until(() => mp.AudioTrackCount >= 2 && mp.SpuCount >= 1, 5000);
-            var audio = mp.AudioTrackDescription.Where(t => t.Id >= 0).ToArray();
+            await Until(() => p.Engine.AudioTrackCount >= 2 && p.Engine.SpuCount >= 1, 5000);
+            var audio = p.Engine.AudioTrackDescription.Where(t => t.Id >= 0).ToArray();
             Add("MKV exposes 2 audio tracks", audio.Length == 2, string.Join(", ", audio.Select(a => a.Name)));
             if (audio.Length == 2)
             {
                 Cmd(new { cmd = "audioTrack", id = audio[1].Id });
                 await Task.Delay(800);
-                Add("Switch audio track", mp.AudioTrack == audio[1].Id, $"now {mp.AudioTrack}");
+                Add("Switch audio track", p.Engine.AudioTrack == audio[1].Id, $"now {p.Engine.AudioTrack}");
             }
-            var spu = mp.SpuDescription.Where(t => t.Id >= 0).ToArray();
+            var spu = p.Engine.SpuDescription.Where(t => t.Id >= 0).ToArray();
             Add("Embedded subtitle track detected", spu.Length >= 1, string.Join(", ", spu.Select(s => s.Name)));
             if (spu.Length > 0) Cmd(new { cmd = "subtitleTrack", id = spu[0].Id });
             p.SeekTo(2000);
             await Task.Delay(2000);
-            Add("Embedded subtitle selected", spu.Length > 0 && mp.Spu == spu[0].Id);
+            Add("Embedded subtitle selected", spu.Length > 0 && p.Engine.Spu == spu[0].Id);
             Shot(this, Path.Combine(outDir, "05-mkv-embedded-subtitle.png"));
             Cmd(new { cmd = "subtitleDelay", ms = 500 });
             Cmd(new { cmd = "audioDelay", ms = -200 });
             await Task.Delay(300);
-            Add("Subtitle delay +0.5 s and audio sync −0.2 s", mp.SpuDelay == 500_000 && mp.AudioDelay == -200_000, $"spu {mp.SpuDelay} µs, audio {mp.AudioDelay} µs");
+            Add("Subtitle delay +0.5 s and audio sync −0.2 s", p.Engine.SpuDelay == 500_000 && p.Engine.AudioDelay == -200_000, $"spu {p.Engine.SpuDelay} µs, audio {p.Engine.AudioDelay} µs");
 
             foreach (var sub in new[] { "bbb.srt", "bbb.ass", "bbb.vtt" })
             {
-                var before = mp.SpuCount;
+                var before = p.Engine.SpuCount;
                 Cmd(new { cmd = "addSubtitleFile", path = S(sub) });
-                var added = await Until(() => mp.SpuCount > before, 5000);
-                Add($"External {Path.GetExtension(sub).ToUpperInvariant().TrimStart('.')} subtitle loads", added, $"tracks {before}→{mp.SpuCount}");
+                var added = await Until(() => p.Engine.SpuCount > before, 5000);
+                Add($"External {Path.GetExtension(sub).ToUpperInvariant().TrimStart('.')} subtitle loads", added, $"tracks {before}→{p.Engine.SpuCount}");
             }
             p.SeekTo(3000);
             await Task.Delay(2500);
@@ -326,7 +394,7 @@ internal sealed partial class MainForm
             {
                 Open(S(file));
                 var ok = await Playing();
-                Add($"{label} plays", ok, $"open→playing {p.LastOpenMs} ms, video tracks {mp.VideoTrackCount}");
+                Add($"{label} plays", ok, $"open→playing {p.LastOpenMs} ms, video tracks {p.Engine.VideoTrackCount}");
                 metrics[$"openMs_{Path.GetExtension(file).TrimStart('.')}"] = p.LastOpenMs;
                 if (file == "bbb.mp3") { await Task.Delay(1000); Shot(this, Path.Combine(outDir, "07-audio.png")); }
             }
@@ -374,7 +442,7 @@ internal sealed partial class MainForm
             Open(S("bbb-720p-long.mp4"));
             await Playing();
             await Task.Delay(800);
-            Add("Resume from last position", mp.Time >= 115_000, $"reopened at {mp.Time} ms");
+            Add("Resume from last position", p.Engine.Time >= 115_000, $"reopened at {p.Engine.Time} ms");
             Shot(this, Path.Combine(outDir, "08-resumed.png"));
 
             Open(S("damaged-truncated.mp4"));
@@ -407,7 +475,7 @@ internal sealed partial class MainForm
             await Playing();
             var dl = _manager.Add(new AddJobRequest { Url = server.Url, Directory = Path.Combine(outDir, "downloads"), Connections = 1, AllowDuplicate = true });
             var previewAvailable = await Until(() => Host.PlayerEndpoints.PreviewInfo(_manager.Find(dl.Id)!).Available, 20000);
-            var playingDuringDownload = mp.State == VLCState.Playing;
+            var playingDuringDownload = p.Engine.State == VLCState.Playing;
             Add("Playback continues while a download runs", playingDuringDownload && _manager.Find(dl.Id)!.Status is JobStatus.Running or JobStatus.Completed);
             if (previewAvailable)
             {
@@ -425,9 +493,9 @@ internal sealed partial class MainForm
 
             Open(S("speech-test.mp4"));
             await Playing();
-            var dropBefore = mp.SpuCount;
+            var dropBefore = p.Engine.SpuCount;
             PlayFiles([S("bbb.srt")]);
-            Add("Dropping a subtitle file adds it to the current video", await Until(() => mp.SpuCount > dropBefore, 5000), $"tracks {dropBefore}→{mp.SpuCount}");
+            Add("Dropping a subtitle file adds it to the current video", await Until(() => p.Engine.SpuCount > dropBefore, 5000), $"tracks {dropBefore}→{p.Engine.SpuCount}");
 
             var transcriber = _server.Services.GetRequiredService<Engine.Media.Transcriber>();
             var task = transcriber.Start(S("speech-test.mp4"), "base", "auto", false);
@@ -445,10 +513,10 @@ internal sealed partial class MainForm
                 $"{task.Status}, {task.Segments} lines, {hit}/{refWords.Length} reference words, {task.ElapsedMs / 1000.0:0.0} s incl. model download, lang {task.DetectedLanguage}, file {Path.GetFileName(task.OutputPath ?? "")}");
             if (task.OutputPath is not null)
             {
-                var beforeGen = mp.State is VLCState.Playing or VLCState.Paused ? mp.SpuCount : 0;
+                var beforeGen = p.Engine.State is VLCState.Playing or VLCState.Paused ? p.Engine.SpuCount : 0;
                 Cmd(new { cmd = "addSubtitleFile", path = task.OutputPath });
-                if (mp.State is VLCState.Ended or VLCState.Stopped) p.Toggle();
-                Add("Generated subtitles load into the player (also after the clip ended)", await Until(() => mp.SpuCount >= Math.Max(beforeGen + 1, 3), 8000), $"tracks {mp.SpuCount}, state {mp.State}");
+                if (p.Engine.State is VLCState.Ended or VLCState.Stopped) p.Toggle();
+                Add("Generated subtitles load into the player (also after the clip ended)", await Until(() => p.Engine.SpuCount >= Math.Max(beforeGen + 1, 3), 8000), $"tracks {p.Engine.SpuCount}, state {p.Engine.State}");
                 p.SeekTo(4000);
                 await Task.Delay(2500);
                 Shot(this, Path.Combine(outDir, "11-generated-subtitles.png"));

@@ -1540,6 +1540,26 @@
         "manual 2026-11-15: FluxGetTest 0.7.0 updated to 0.7.1 silently, only the FluxGet window seen, restart hook 0.7.1",
         "self-test: Dropping a media file onto the window plays it"
       ]
+    },
+    {
+      "id": "FG-096",
+      "milestone": "M7",
+      "points": 3,
+      "priority": "P1",
+      "role": "user",
+      "goal": "make a subtitle file for any video, and open big files without the player looking stuck",
+      "value": "Subtitles for anything; no dead screens",
+      "deps": [],
+      "criteria": [
+        "Pick one or more videos from the PC or downloads",
+        "Progress, time left, cancel, notice when done",
+        "SRT saved next to the video and loaded automatically",
+        "Large files show Opening… at once and start in about a second"
+      ],
+      "status": "verified",
+      "evidence": [
+        "self-test 2026-12-06: 3-minute recording to SRT in 6.6 s (Fastest), dialog lists it; 3.9 GB HEVC first screen update ≤ 30 ms and plays in ~0.6 s from idle, after video and after music; resume 1 h in 0.3 s"
+      ]
     }
   ]
 }

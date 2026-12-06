@@ -48,7 +48,7 @@ export function PlayerControls({ p, overlay, onPanel }: { p: PlayerState | null;
         <Btn label="Next (N)" onClick={() => player('next')} disabled={disabled || !p || (p.index >= p.queue.length - 1 && p.repeat !== 'all' && !p.shuffle)}><SkipForward size={18} fill="currentColor" /></Btn>
         {p?.live
           ? <span className="ml-2 rounded bg-[#e5484d] px-1.5 py-0.5 text-[10.5px] font-bold tracking-wide text-white">LIVE</span>
-          : <button type="button" onClick={toggleRemaining} title={remaining ? 'Show elapsed time' : 'Show time remaining'} className="num ml-2 rounded px-1 text-[12.5px] text-[#c4c4c0] hover:bg-white/10">
+          : <button type="button" onClick={toggleRemaining} title={remaining ? 'Show elapsed time' : 'Show time remaining'} className="num ml-2 shrink-0 rounded px-1 text-[12.5px] whitespace-nowrap text-[#c4c4c0] hover:bg-white/10">
               {remaining && p?.length ? `−${clock(Math.max(0, p.length - p.time))}` : clock(p?.time ?? 0)} <span className="text-[#6f727a]">/ {clock(p?.length ?? 0)}</span>
             </button>}
         {waiting && <span className="ml-2 flex items-center gap-1.5 text-[12px] text-[#8d9098]"><Loader2 size={13} className="animate-spin" />{p?.status ?? (p?.state === 'buffering' ? 'Buffering' : 'Opening')}</span>}

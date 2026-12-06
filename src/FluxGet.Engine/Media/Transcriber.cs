@@ -16,6 +16,8 @@ public sealed class TranscriptionTask
     public required string Model { get; init; }
     public required string Language { get; init; }
     public bool Translate { get; init; }
+    public CaptionSpeed Speed { get; init; } = CaptionSpeed.Balanced;
+    public long DurationMs { get; set; }
     public string Status { get; set; } = "queued";
     public double Progress { get; set; }
     public string? Detail { get; set; }
@@ -62,14 +64,14 @@ public sealed class Transcriber(EngineOptions options, ToolLocator tools)
 
     public TranscriptionTask? Get(string id) => _tasks.TryGetValue(id, out var t) ? t : null;
 
-    public TranscriptionTask Start(string mediaPath, string model, string language, bool translate)
+    public TranscriptionTask Start(string mediaPath, string model, string language, bool translate, CaptionSpeed speed = CaptionSpeed.Balanced)
     {
         if (!File.Exists(mediaPath)) throw new ArgumentException("That media file no longer exists.");
         if (Models.All(m => m.Id != model)) throw new ArgumentException("Unknown speech model.");
         if (language != "auto" && (language.Length is < 2 or > 3 || !language.All(char.IsLetter))) throw new ArgumentException("Unknown language.");
         var running = _tasks.Values.FirstOrDefault(t => t.MediaPath == mediaPath && t.Status is "queued" or "model" or "audio" or "transcribing");
         if (running is not null) return running;
-        var task = new TranscriptionTask { Id = Guid.NewGuid().ToString("N")[..12], MediaPath = mediaPath, Model = model, Language = language, Translate = translate };
+        var task = new TranscriptionTask { Id = Guid.NewGuid().ToString("N")[..12], MediaPath = mediaPath, Model = model, Language = language, Translate = translate, Speed = speed };
         _tasks[task.Id] = task;
         _ = Task.Run(() => RunAsync(task));
         return task;
@@ -84,49 +86,44 @@ public sealed class Transcriber(EngineOptions options, ToolLocator tools)
     {
         var ct = task.Cts.Token;
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        string? wav = null;
         try
         {
             await _slot.WaitAsync(ct);
             try
             {
                 task.Status = "model";
-                await EnsureModelAsync(task.Model, p => { task.Progress = p; task.Detail = $"Downloading the {task.Model} speech model ({p:P0})"; }, ct);
+                await EnsureModelAsync(task.Model, p => { task.Progress = p; task.Detail = $"Downloading the {task.Model} speech model, only the first time ({p:P0})"; }, ct);
 
                 task.Status = "audio";
                 task.Progress = 0;
-                task.Detail = "Extracting audio";
-                wav = Path.Combine(Path.GetTempPath(), $"fluxget-{task.Id}.wav");
-                var ffmpeg = tools.Find("ffmpeg") ?? throw new JobFailedException("FFmpeg is not available.");
-                var extract = await ProcessRunner.RunAsync(ffmpeg, ["-hide_banner", "-nostdin", "-y", "-i", task.MediaPath, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav], null, ct, lowPriority: true);
-                if (extract.ExitCode != 0 || !File.Exists(wav)) throw new JobFailedException("This file has no audio track FFmpeg can read.");
+                task.Detail = "Reading the file";
+                var duration = await DurationMsAsync(task.MediaPath, ct);
+                if (duration <= 0) throw new JobFailedException("This file has no audio track FFmpeg can read.");
+                task.DurationMs = duration;
 
                 task.Status = "transcribing";
-                task.Detail = "Listening";
-                var segments = new List<SegmentData>();
-                using (var factory = WhisperFactory.FromPath(ModelPath(task.Model)))
+                var work = Path.Combine(options.DataDirectory, "tmp");
+                var started = clock.ElapsedMilliseconds;
+                using var live = new LiveCaptions(this, tools, work, task.MediaPath, null, task.Model, task.Language, task.Translate, 0, duration, true, task.Speed);
+                while (!live.Complete)
                 {
-                    var builder = factory.CreateBuilder()
-                        .WithLanguage(task.Language)
-                        .WithThreads(Math.Clamp(Environment.ProcessorCount / 2, 2, 8))
-                        .WithProgressHandler(p => { task.Progress = p / 100.0; task.Detail = $"Transcribing ({p}%)"; });
-                    if (task.Translate) builder = builder.WithTranslate();
-                    await using var processor = builder.Build();
-                    await using var audio = File.OpenRead(wav);
-                    await foreach (var segment in processor.ProcessAsync(audio, ct))
-                    {
-                        segments.Add(segment);
-                        task.Segments = segments.Count;
-                        task.DetectedLanguage ??= segment.Language;
-                    }
+                    ct.ThrowIfCancellationRequested();
+                    if (live.Error is not null) throw new JobFailedException(live.Error);
+                    task.Progress = live.Progress;
+                    task.Segments = live.Count;
+                    var spent = clock.ElapsedMilliseconds - started;
+                    var left = live.Progress > 0.03 ? TimeSpan.FromMilliseconds(spent / live.Progress - spent) : (TimeSpan?)null;
+                    task.Detail = left is { } l ? $"Transcribing {live.Progress:P0} · about {Remaining(l)} left" : $"Transcribing {live.Progress:P0}";
+                    await Task.Delay(500, ct);
                 }
-                if (segments.Count == 0) throw new JobFailedException("No speech was found in this file.");
-
+                task.DetectedLanguage = live.Language == "auto" ? null : live.Language;
+                if (live.Count == 0) throw new JobFailedException("No speech was found in this file.");
                 var lang = task.Translate ? "en" : task.Language != "auto" ? task.Language : task.DetectedLanguage ?? "und";
-                task.OutputPath = WriteSrt(task.MediaPath, lang, segments.Select(x => (x.Start, x.End, x.Text)));
+                task.OutputPath = WriteSrt(task.MediaPath, lang, live.Captions().Select(c => (TimeSpan.FromMilliseconds(c.StartMs), TimeSpan.FromMilliseconds(c.EndMs), c.Text)));
+                task.Segments = live.Count;
                 task.Status = "done";
                 task.Progress = 1;
-                task.Detail = $"{segments.Count} subtitles";
+                task.Detail = $"{live.Count} lines saved as {Path.GetFileName(task.OutputPath)}";
             }
             finally
             {
@@ -141,13 +138,21 @@ public sealed class Transcriber(EngineOptions options, ToolLocator tools)
         catch (Exception e)
         {
             task.Status = "failed";
-            task.Error = e is JobFailedException ? e.Message : "Subtitle generation failed: " + e.Message;
+            task.Error = e is JobFailedException or MediaException ? e.Message : "Subtitle generation failed: " + e.Message;
         }
         finally
         {
             task.ElapsedMs = clock.ElapsedMilliseconds;
-            if (wav is not null) try { File.Delete(wav); } catch (Exception) { }
         }
+    }
+
+    private static string Remaining(TimeSpan t) => t.TotalMinutes >= 1.5 ? $"{Math.Round(t.TotalMinutes)} min" : $"{Math.Max(5, Math.Round(t.TotalSeconds / 5) * 5)} s";
+
+    private async Task<long> DurationMsAsync(string path, CancellationToken ct)
+    {
+        var ffprobe = tools.Find("ffprobe") ?? throw new JobFailedException("FFprobe is not available.");
+        var result = await ProcessRunner.RunAsync(ffprobe, ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path], null, ct, timeout: TimeSpan.FromSeconds(30));
+        return double.TryParse(result.StdOut.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds) ? (long)(seconds * 1000) : 0;
     }
 
     public async Task EnsureModelAsync(string id, Action<double>? progress, CancellationToken ct)

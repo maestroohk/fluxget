@@ -7,6 +7,8 @@ import { desktop } from './api'
 import { Button, cx, Sparkline } from './ui'
 import { Logo } from './components/Logo'
 import { AddDialog, extractUrls } from './components/AddDialog'
+import { MakeSubtitlesHost } from './components/MakeSubtitles'
+import { refresh as refreshSubtitles } from './subtitles'
 import { PairingPrompt } from './components/Gate'
 import { toast, Toaster } from './components/toast'
 import { Overview } from './pages/Overview'
@@ -94,6 +96,7 @@ export function App() {
   }, [openAdd])
 
   const [dragging, setDragging] = useState(false)
+  useEffect(() => { void refreshSubtitles() }, [])
   useEffect(() => {
     const wv = (window as any).chrome?.webview
     if (!wv?.postMessageWithAdditionalObjects) return
@@ -188,6 +191,7 @@ export function App() {
       <AddDialog open={add.open} initial={add.text} onClose={() => setAdd({ open: false, text: '' })} />
       <PairingPrompt />
       <Toaster />
+      <MakeSubtitlesHost />
       {dragging && (
         <div className="pointer-events-none fixed inset-3 z-[70] flex items-center justify-center rounded-2xl border-2 border-dashed border-accent bg-bg/70 backdrop-blur-sm animate-fade">
           <div className="text-center">

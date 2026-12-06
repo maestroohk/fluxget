@@ -20,7 +20,9 @@ internal sealed class PlayerController : IDisposable
 {
     private static readonly float[] Speeds = [0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f];
     private readonly LibVLC _vlc;
-    private readonly MediaPlayer _mp;
+    private MediaPlayer _mp;
+    private int _lastVolume = 100;
+    private bool _lastMuted;
     private readonly JobStore _store;
     private readonly Control _ui;
     private readonly List<Action<string>> _sinks = [];
@@ -71,21 +73,30 @@ internal sealed class PlayerController : IDisposable
         _store = store;
         _resolver = resolver;
         _captionFactory = captionFactory;
-        Core.Initialize();
-        _vlc = new LibVLC("--no-video-title-show", "--no-snapshot-preview", "--quiet");
-        _mp = new MediaPlayer(_vlc) { EnableMouseInput = false, EnableKeyInput = false };
+        _vlc = VlcRuntime.Get();
+        _mp = CreatePlayer();
         View = new VideoView { MediaPlayer = _mp, BackColor = Color.Black, Visible = false, AllowDrop = true };
-        _mp.Playing += (_, _) => _ui.BeginInvoke(OnPlaying);
-        _mp.EndReached += (_, _) => _ui.BeginInvoke(() => OnEnded());
-        _mp.EncounteredError += (_, _) => _ui.BeginInvoke(() => { if (!RetryStream()) SetError(Current?.IsStream == true ? "The stream stopped. Check your connection and try again." : "This file can't be played. It may be damaged or use an unsupported format."); });
-        _mp.Buffering += (_, e) =>
+        _timer.Tick += (_, _) => Tick();
+        _timer.Start();
+    }
+
+    private MediaPlayer CreatePlayer()
+    {
+        var mp = new MediaPlayer(_vlc) { EnableMouseInput = false, EnableKeyInput = false };
+        mp.Playing += (_, _) => _ui.BeginInvoke(() => { if (ReferenceEquals(mp, _mp)) OnPlaying(); });
+        mp.EndReached += (_, _) => _ui.BeginInvoke(() => { if (ReferenceEquals(mp, _mp)) OnEnded(); });
+        mp.EncounteredError += (_, _) => _ui.BeginInvoke(() =>
         {
-            if (!_reachedPlaying || Environment.TickCount64 < Interlocked.Read(ref _quietUntil)) return;
+            if (!ReferenceEquals(mp, _mp) || RetryStream()) return;
+            SetError(Current?.IsStream == true ? "The stream stopped. Check your connection and try again." : "This file can't be played. It may be damaged or use an unsupported format.");
+        });
+        mp.Buffering += (_, e) =>
+        {
+            if (!ReferenceEquals(mp, _mp) || !_reachedPlaying || Environment.TickCount64 < Interlocked.Read(ref _quietUntil)) return;
             if (e.Cache < 100f) { if (!_stalling) { _stalling = true; Interlocked.Increment(ref _stalls); } }
             else _stalling = false;
         };
-        _timer.Tick += (_, _) => Tick();
-        _timer.Start();
+        return mp;
     }
 
     public VideoView View { get; }
@@ -97,6 +108,7 @@ internal sealed class PlayerController : IDisposable
     public QueueItem? Current => HasMedia ? _queue[_index] : null;
     public string? CaptionText => _shownCaption;
     public long LastResolveMs { get; private set; } = -1;
+    public long LastStopMs { get; private set; } = -1;
     public LiveCaptions? Captions => _captions;
     private StreamPlan? CurrentPlan => Current is { } c ? _plans.GetValueOrDefault(c.Source) : null;
 
@@ -253,9 +265,31 @@ internal sealed class PlayerController : IDisposable
     {
         var old = _media;
         _media = null;
+        if (old is not null && !EngineBusy && _mp.State is VLCState.Playing or VLCState.Paused or VLCState.Buffering && _mp.VideoTrackCount == 0)
+        {
+            var previous = _mp;
+            if (previous.Volume >= 0) _lastVolume = previous.Volume;
+            _lastMuted = previous.Mute;
+            _mp = CreatePlayer();
+            _mp.Volume = _lastVolume;
+            if (_lastMuted) _mp.Mute = true;
+            _marquee = false;
+            _marqueeSize = 0;
+            View.MediaPlayer = _mp;
+            LastStopMs = 0;
+            _ = Task.Run(() =>
+            {
+                try { previous.Stop(); } catch (Exception) { }
+                previous.Dispose();
+                old.Dispose();
+            });
+            return;
+        }
         OnEngine(() =>
         {
+            var t = Stopwatch.StartNew();
             if (_mp.State is not (VLCState.NothingSpecial or VLCState.Stopped or VLCState.Ended or VLCState.Error)) _mp.Stop();
+            LastStopMs = t.ElapsedMilliseconds;
             old?.Dispose();
         });
     }
@@ -369,6 +403,11 @@ internal sealed class PlayerController : IDisposable
     {
         if (EngineBusy)
         {
+            if (Current is { } opening && _sinks.Count > 0)
+            {
+                var early = JsonSerializer.Serialize(new { type = "playerState", state = OpeningSnapshot(opening) }, Options);
+                foreach (var sink in _sinks.ToArray()) sink(early);
+            }
             _engine.ContinueWith(_ => _ui.BeginInvoke(Push), TaskScheduler.Default);
             return;
         }
@@ -378,8 +417,60 @@ internal sealed class PlayerController : IDisposable
 
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web);
 
+    private object OpeningSnapshot(QueueItem item) => new
+    {
+        loaded = true,
+        title = item.Title,
+        source = item.Source,
+        isStream = item.IsStream,
+        state = "opening",
+        error = (string?)null,
+        status = _status ?? "Opening…",
+        time = 0L,
+        length = 0L,
+        volume = _lastVolume,
+        muted = _lastMuted,
+        rate = 1.0,
+        seekable = false,
+        hasVideo = false,
+        audioTracks = Array.Empty<object>(),
+        audioTrack = -1,
+        subtitleTracks = Array.Empty<object>(),
+        subtitleTrack = -1,
+        subtitleDelayMs = 0L,
+        audioDelayMs = 0L,
+        aspect = (string?)null,
+        crop = (string?)null,
+        zoom = 0f,
+        rotation = _rotation,
+        hardwareDecoding = _hardwareDecoding,
+        subtitleScale = _subtitleScale,
+        brightness = 1f,
+        contrast = 1f,
+        saturation = 1f,
+        mode = Mode.ToString().ToLowerInvariant(),
+        resumedFrom = _resumedFrom,
+        index = _index,
+        queue = _queue.Select(q => new { q.Title, q.Source, q.JobId, q.IsStream }),
+        speeds = Speeds,
+        live = false,
+        quality = (int?)null,
+        adaptive = false,
+        qualities = Array.Empty<int>(),
+        captions = (object?)null,
+        captionsAvailable = _captionFactory is not null,
+        repeat = _repeat,
+        shuffle = _shuffle,
+        sleep = (string?)null,
+        snapshot = _lastSnapshot,
+        chapter = -1,
+        chapters = (object?)null
+    };
+
     public object Snapshot()
     {
+        if (_mp.Volume >= 0) _lastVolume = _mp.Volume;
+        _lastMuted = _mp.Mute;
         var item = Current;
         return new
         {
@@ -782,4 +873,17 @@ internal sealed class PlayerController : IDisposable
         View.Dispose();
         _vlc.Dispose();
     }
+}
+
+internal static class VlcRuntime
+{
+    private static readonly Lazy<Task<LibVLC>> Instance = new(() => Task.Run(() =>
+    {
+        Core.Initialize();
+        return new LibVLC("--no-video-title-show", "--no-snapshot-preview", "--quiet");
+    }));
+
+    public static void Warm() => _ = Instance.Value;
+
+    public static LibVLC Get() => Instance.Value.GetAwaiter().GetResult();
 }

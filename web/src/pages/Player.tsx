@@ -4,6 +4,7 @@ import { api, desktop } from '../api'
 import { ago, bytes } from '../format'
 import { captionLabel, captionPrefs, clock, handlePlayerKey, player, setCaptionPrefs, SHORTCUTS, startLiveCaptions, stopLiveCaptions, usePlayer, usePlayerFrame, type PlayerState } from '../player'
 import { PlayerControls } from '../components/PlayerControls'
+import { openMakeSubtitles } from '../subtitles'
 import { attempt } from '../components/toast'
 import { Button, cx, inputClass, Modal, Segmented, Toggle } from '../ui'
 
@@ -288,7 +289,10 @@ function PlaybackTab({ p }: { p: PlayerState | null }) {
           <option value={-1}>Off</option>
           {p.subtitleTracks.filter(t => t.id >= 0).map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
         </select>
-        <Button size="sm" className="mt-2" onClick={() => player('subtitleDialog')}>Add subtitle file…</Button>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <Button size="sm" onClick={() => player('subtitleDialog')}>Add subtitle file…</Button>
+          {!p.isStream && p.source && <Button size="sm" onClick={() => openMakeSubtitles([p.source!])}>Save .srt for the whole video…</Button>}
+        </div>
         <p className="text-[11.5px] text-muted">SRT, ASS, SSA or VTT — or drop the file onto the video.</p>
         {p.captionsAvailable && <LiveCaptionsPanel p={p} />}
         {delay('Subtitle delay', 'subtitleDelay', p.subtitleDelayMs)}

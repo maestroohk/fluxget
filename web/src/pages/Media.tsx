@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
-import { AudioLines, Check, CheckSquare, Clapperboard, FileText, Film, Images, ListVideo, Loader2, Music2, Play, Square, Wand2 } from 'lucide-react'
+import { AudioLines, Captions, Check, CheckSquare, Clapperboard, FileText, Film, Images, ListVideo, Loader2, Music2, Play, Square, Wand2 } from 'lucide-react'
 import { api, desktop, type Job } from '../api'
 import { player } from '../player'
+import { openMakeSubtitles } from '../subtitles'
 import { useStore } from '../store'
 import { bytes, duration } from '../format'
 import { navigate, useRoute } from '../router'
@@ -97,7 +98,7 @@ export function Media() {
         </section>
 
         <section>
-          <SectionTitle aside={<Button size="sm" variant="ghost" onClick={() => setConvert(true)}><Wand2 size={14} /> Convert to audio</Button>}>Media downloads</SectionTitle>
+          <SectionTitle aside={<div className="flex gap-1"><Button size="sm" variant="ghost" onClick={() => openMakeSubtitles()}><Captions size={14} /> Make subtitles</Button><Button size="sm" variant="ghost" onClick={() => setConvert(true)}><Wand2 size={14} /> Convert to audio</Button></div>}>Media downloads</SectionTitle>
           <Card className="h-[420px] overflow-hidden">
             <JobList jobs={media} onOpen={j => setOpen(j.id)} empty={<Empty icon={<Film size={20} />} title="No media downloads">Find a video above and choose its quality. Finished files appear in Completed.</Empty>} />
           </Card>
