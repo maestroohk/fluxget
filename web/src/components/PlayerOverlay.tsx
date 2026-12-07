@@ -10,6 +10,8 @@ export function PlayerOverlay() {
   useEffect(() => {
     document.documentElement.classList.add('dark')
     document.body.style.background = '#141518'
+    document.documentElement.style.overflow = 'hidden'
+    document.body.style.overflow = 'hidden'
     const wv = (window as any).chrome?.webview
     const onMessage = (e: MessageEvent) => { if (e.data?.type === 'playerState') setPlayerState(e.data.state) }
     wv?.addEventListener('message', onMessage)
@@ -19,7 +21,7 @@ export function PlayerOverlay() {
   }, [])
 
   return (
-    <div ref={root} className="bg-[#141518] text-[#edece8]">
+    <div ref={root} className="overflow-hidden bg-[#141518] text-[#edece8]">
       <PlayerControls p={p} overlay />
     </div>
   )

@@ -50,17 +50,15 @@
   shadow.append(h('style', {}, `
     :host { all: initial; }
     * { box-sizing: border-box; font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif; }
-    .btn { position: fixed; top: 0; left: auto; right: 0; display: flex; align-items: center; height: 28px; padding: 0 7px; border-radius: 8px;
-      border: 1px solid rgba(255,255,255,.14); background: rgba(17,18,21,.82); color: #f2f1ee; font-size: 12px; font-weight: 600;
+    .btn { position: fixed; top: 0; left: auto; right: 0; display: flex; align-items: center; height: 34px; padding: 0 12px 0 10px; border-radius: 17px;
+      border: 1px solid rgba(255,255,255,.22); background: #e2522a; color: #fff; font-size: 13px; font-weight: 600; letter-spacing: .01em;
       cursor: pointer; box-shadow: 0 2px 10px rgba(0,0,0,.3); opacity: 0; visibility: hidden; pointer-events: none;
       transition: opacity .18s ease, visibility .18s, background .15s; will-change: transform; contain: layout paint; }
     .btn.show { opacity: 1; visibility: visible; pointer-events: auto; }
-    .btn:hover, .btn.open { background: rgba(17,18,21,.96); }
-    .btn .lbl { max-width: 0; overflow: hidden; white-space: nowrap; opacity: 0; transition: max-width .2s ease, opacity .15s, margin .2s; }
-    .btn:hover .lbl, .btn.open .lbl { max-width: 80px; opacity: 1; margin-left: 5px; }
-    .btn.busy .lbl, .btn.finished .lbl { max-width: 80px; opacity: 1; margin-left: 5px; font-variant-numeric: tabular-nums; }
+    .btn:hover, .btn.open { background: #ff6e43; }
+    .btn .lbl { white-space: nowrap; margin-left: 6px; font-variant-numeric: tabular-nums; }
     .btn.busy::before { content: ''; position: absolute; inset: -2px; border-radius: 10px; padding: 2px; pointer-events: none;
-      background: conic-gradient(#ff6e43 calc(var(--p, 0) * 1%), rgba(255,255,255,.16) 0);
+      background: conic-gradient(#fff calc(var(--p, 0) * 1%), rgba(255,255,255,.25) 0);
       -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; }
     .btn.finished { border-color: rgba(63,196,134,.6); }
     .btn.finished svg { stroke: #3fc486; }
@@ -76,6 +74,9 @@
     .opts[hidden] { display: none; }
     .hint { padding: 2px 14px 6px; color: #6f727a; font-size: 11.5px; }
     .btn svg, .row svg, .done svg { width: 15px; height: 15px; fill: none; stroke: #ff6e43; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+    .btn > svg { stroke: #fff; width: 16px; height: 16px; }
+    .btn.finished { background: #2f9e6e; }
+    .btn.finished > svg { stroke: #fff; }
     .panel { position: fixed; display: none; width: 300px; max-height: 70vh; overflow: auto; border-radius: 14px; background: #141518;
       border: 1px solid #2a2c31; color: #edece8; box-shadow: 0 18px 60px rgba(0,0,0,.55); font-size: 13px; animation: in .16s ease-out; }
     .panel.show { display: block; }

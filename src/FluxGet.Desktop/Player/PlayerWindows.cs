@@ -70,6 +70,7 @@ internal sealed class OverlayForm : Form
     }
 
     public int DesiredHeight { get; private set; } = 104;
+    public Task<string> EvalAsync(string script) => _web.CoreWebView2?.ExecuteScriptAsync(script) ?? Task.FromResult("null");
     public event Action? HeightChanged;
     public event Action<JsonElement>? Command;
     public bool PointerInside => Bounds.Contains(Cursor.Position);
@@ -131,6 +132,7 @@ internal sealed class FullscreenForm : Form
 {
     private readonly PlayerController _player;
     private readonly OverlayForm _overlay;
+    public OverlayForm Overlay => _overlay;
     private readonly System.Windows.Forms.Timer _idle = new() { Interval = 250 };
     private readonly TransparentHit _hit;
     private Point _lastCursor;
@@ -187,10 +189,13 @@ internal sealed class FullscreenForm : Form
 
     private void PlaceOverlay()
     {
-        var width = Math.Min(980, Width - 64);
-        var height = Math.Max(72, _overlay.DesiredHeight);
-        _overlay.Bounds = new Rectangle(Left + (Width - width) / 2, Bottom - height - 28, width, height);
+        var scale = DeviceDpi / 96.0;
+        var width = Math.Min((int)(980 * scale), Width - (int)(64 * scale));
+        var height = Math.Max((int)(72 * scale), _overlay.DesiredHeight);
+        _overlay.Bounds = new Rectangle(Left + (Width - width) / 2, Bottom - height - (int)(28 * scale), width, height);
     }
+
+    public void ShowControls() => Wake();
 
     private void Wake()
     {
@@ -262,9 +267,11 @@ internal sealed class MiniForm : Form
         var back = Glyph("", "Back to FluxGet", (_, _) => ReturnRequested?.Invoke());
         _pin = Glyph("", "Keep on top", (_, _) => { TopMost = !TopMost; UpdateGlyphs(); });
         var close = Glyph("", "Close mini player", (_, _) => ReturnRequested?.Invoke());
-        var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight, Padding = new Padding(6, 4, 6, 4), BackColor = Color.Transparent };
+        int S(double v) => (int)Math.Round(v * scale);
+        _strip.Height = S(40);
+        var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight, Padding = new Padding(S(6), S(4), S(6), S(4)), BackColor = Color.Transparent };
         flow.Controls.AddRange([_play, back, _pin]);
-        var right = new FlowLayoutPanel { Dock = DockStyle.Right, Width = 48, Padding = new Padding(0, 4, 6, 4), BackColor = Color.Transparent };
+        var right = new FlowLayoutPanel { Dock = DockStyle.Right, Width = S(48), Padding = new Padding(0, S(4), S(6), S(4)), BackColor = Color.Transparent };
         right.Controls.Add(close);
         _strip.Controls.Add(flow);
         _strip.Controls.Add(right);
@@ -289,8 +296,8 @@ internal sealed class MiniForm : Form
             Font = new Font("Segoe Fluent Icons", 11f),
             ForeColor = Color.FromArgb(237, 236, 232),
             FlatStyle = FlatStyle.Flat,
-            Size = new Size(36, 30),
-            Margin = new Padding(2, 0, 2, 0),
+            Size = new Size((int)(36 * DeviceDpi / 96.0), (int)(30 * DeviceDpi / 96.0)),
+            Margin = new Padding((int)(2 * DeviceDpi / 96.0), 0, (int)(2 * DeviceDpi / 96.0), 0),
             BackColor = Color.Transparent,
             Cursor = Cursors.Hand,
             TabStop = false

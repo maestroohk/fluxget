@@ -73,6 +73,7 @@ internal sealed partial class MainForm
             else if (only == "hevc") await HevcChecksAsync();
             else if (only == "large") await LargeChecksAsync();
             else if (only == "subs") await SubtitleFileChecksAsync();
+            else if (only == "fs") await WindowChecksAsync();
             else
             {
                 if (only != "stream") await CoreChecksAsync();
@@ -92,6 +93,32 @@ internal sealed partial class MainForm
         await File.WriteAllTextAsync(Path.Combine(outDir, "results.json"), JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
         _exiting = true;
         Close();
+
+        async Task WindowChecksAsync()
+        {
+            Open(S("bbb-720p-long.mp4"));
+            await Playing();
+            SetPlayerMode(PlayerMode.Fullscreen);
+            await Task.Delay(2000);
+            if (Application.OpenForms.OfType<FullscreenForm>().FirstOrDefault() is { } fs)
+            {
+                fs.ShowControls();
+                await Task.Delay(800);
+                Shot(fs.Overlay, Path.Combine(outDir, "fs-controls.png"));
+                var fit = await fs.Overlay.EvalAsync("JSON.stringify([document.documentElement.scrollWidth - innerWidth, document.documentElement.scrollHeight - innerHeight, innerWidth])");
+                var parts = JsonDocument.Parse(JsonDocument.Parse(fit).RootElement.GetString() ?? "[0,0,0]").RootElement;
+                Add("Fullscreen controls fit without scrollbars", parts[0].GetDouble() <= 1 && parts[1].GetDouble() <= 1 && parts[2].GetDouble() >= 600, $"overflow x {parts[0]}, y {parts[1]}, bar width {parts[2]} px, display {DeviceDpi * 100 / 96}%");
+            }
+            SetPlayerMode(PlayerMode.Mini);
+            await Task.Delay(1500);
+            if (Application.OpenForms.OfType<MiniForm>().FirstOrDefault() is { } mini)
+            {
+                Shot(mini, Path.Combine(outDir, "fs-mini.png"));
+                Add("Mini player is sized for the display", mini.Width >= 420 * DeviceDpi / 96 - 2, $"{mini.Size}");
+            }
+            SetPlayerMode(PlayerMode.Embedded);
+            await Task.Delay(800);
+        }
 
         async Task SubtitleFileChecksAsync()
         {
@@ -169,7 +196,7 @@ internal sealed partial class MainForm
                 await Task.Delay(1500);
                 var path = Path.Combine(outDir, $"hevc-{name}.png");
                 if (p.Mode == PlayerMode.Embedded) Shot(this, path);
-                else ShotScreen(p.View.RectangleToScreen(p.View.ClientRectangle), path);
+                else if (Application.OpenForms.OfType<Form>().FirstOrDefault(f => f is FullscreenForm or MiniForm) is { } owner) Shot(owner, path);
                 if (MostlyGreen(path, p.Mode == PlayerMode.Embedded ? p.View.Bounds : null)) green.Add(name);
             }
             await Snap("start");
@@ -331,7 +358,17 @@ internal sealed partial class MainForm
             await Task.Delay(2500);
             var fsForm = Application.OpenForms.OfType<FullscreenForm>().FirstOrDefault();
             Add("Fullscreen keeps playing without restart", fsForm is not null && p.View.Parent == fsForm && p.Engine.Time > t0 && p.Engine.State == VLCState.Playing, $"{t0}→{p.Engine.Time} ms");
-            if (fsForm is not null) ShotScreen(fsForm.Bounds, Path.Combine(outDir, "03-fullscreen.png"));
+            if (fsForm is not null)
+            {
+                Shot(fsForm, Path.Combine(outDir, "03-fullscreen.png"));
+                fsForm.ShowControls();
+                await Task.Delay(800);
+                Shot(fsForm.Overlay, Path.Combine(outDir, "03b-fullscreen-controls.png"));
+                var fit = await fsForm.Overlay.EvalAsync("JSON.stringify([document.documentElement.scrollWidth - innerWidth, document.documentElement.scrollHeight - innerHeight, innerWidth])");
+                var parts = JsonDocument.Parse(JsonDocument.Parse(fit).RootElement.GetString() ?? "[0,0,0]").RootElement;
+                Add("Fullscreen controls fit without scrollbars at this display scaling", parts[0].GetDouble() <= 1 && parts[1].GetDouble() <= 1 && parts[2].GetDouble() >= 600,
+                    $"overflow x {parts[0]}, y {parts[1]}, bar width {parts[2]} px, display {DeviceDpi * 100 / 96}%");
+            }
             SetPlayerMode(PlayerMode.Embedded);
             await Task.Delay(1200);
             Add("Back to embedded from fullscreen", p.View.Parent == this && p.View.Visible);
@@ -569,13 +606,6 @@ internal sealed partial class MainForm
             if (c.R + c.G + c.B > 60) bright++;
         }
         return total > 0 && bright > total / 10;
-    }
-
-    private static void ShotScreen(Rectangle bounds, string path)
-    {
-        using var bmp = new Bitmap(bounds.Width, bounds.Height);
-        using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size);
-        bmp.Save(path);
     }
 
     [DllImport("user32.dll")]
